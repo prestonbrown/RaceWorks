@@ -2550,5 +2550,17 @@ for ($i = 2; $i <= 6; $i++) { $ocLap($i, $T - 4_000_000 + $i * 100000, 12000); }
 check((new Timing($a))->latestClockOffset($ocCar) === 12000, 'clock offset: the median of the latest matched laps');
 check((new Timing($a))->latestClockOffset($sCar) === 0 && (new Timing($a))->latestClockOffset(Uuid::v7()) === 0, 'clock offset: none matched is 0');
 
+// More laps waiting than one batch re-tries: the newest are tried, oldest first among them, so laps that can't be placed
+// don't keep a new one from filling.
+$pgSession = $a->value('SELECT id FROM telemetry_sessions WHERE team_id = :team_id AND asset_id = :c LIMIT 1', ['c' => $pfCar]);
+$pgBase = $pfAt('18:50:00.000');
+for ($n = 0; $n <= Telemetry::PENDING_MAX; $n++) {
+	$a->insert('telemetry_laps', ['session_id' => $pgSession, 'asset_id' => $pfCar, 'bridge_id' => '', 'lap_no' => 1000 + $n, 'lap_ms' => 150000,
+		'end_at' => Telemetry::dt($pgBase + $n * 1000), 'partial' => 0, 'laps_skipped' => 0], false);
+}
+$pgPending = array_map(fn ($l) => (int) $l['lap_no'], (new \ReflectionMethod(Telemetry::class, 'pendingLaps'))->invoke($tA, $a->find('strategy_plans', $pf), $pfCar));
+check(count($pgPending) === Telemetry::PENDING_MAX && $pgPending[0] === 1001 && end($pgPending) === 1000 + Telemetry::PENDING_MAX,
+	'past the retry cap the newest laps are re-tried, in order, and the oldest waits (' . ($pgPending[0] ?? '-') . '..' . (end($pgPending) ?: '-') . ')');
+
 echo "{$passed} passed, {$failed} failed\n";
 exit($failed > 0 ? 1 : 0);

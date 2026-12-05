@@ -230,19 +230,20 @@ final class Telemetry {
 					AND EXISTS (SELECT 1 FROM timing_laps x WHERE x.team_id = tl.team_id AND x.asset_id = tl.asset_id AND x.crossed_at > tl.end_at + INTERVAL ' . self::LEFT_MARGIN_S . ' SECOND)
 					AND EXISTS (SELECT 1 FROM timing_laps x WHERE x.team_id = tl.team_id AND x.asset_id = tl.asset_id
 						AND x.crossed_at BETWEEN tl.end_at - INTERVAL ' . intdiv(Timing::OFFICIAL_LIVE_MS, 1000) . ' SECOND AND tl.end_at))';
-		return $this->s->all(
+		// The newest PENDING_MAX, oldest first: laps that can't be placed yet don't keep new ones from filling.
+		return array_reverse($this->s->all(
 			'SELECT tl.*, ts.fuel_bridge_id FROM telemetry_laps tl JOIN telemetry_sessions ts ON ts.id = tl.session_id AND ts.team_id = tl.team_id
 			 WHERE tl.team_id = :team_id AND tl.asset_id = :asset AND tl.partial = 0 AND tl.end_at >= :from
 				AND NOT EXISTS (SELECT 1 FROM strategy_laps sl WHERE sl.team_id = tl.team_id AND sl.telemetry_lap_id = tl.id)' . $left . '
-			 ORDER BY tl.end_at LIMIT ' . self::PENDING_MAX,
+			 ORDER BY tl.end_at DESC LIMIT ' . self::PENDING_MAX,
 			['asset' => $assetId, 'from' => self::dt($from)],
-		);
+		));
 	}
 
 	/** How far past a lap's end (s) official timing's crossing shows it has gone past the lap, whatever the clock offset. */
 	private const LEFT_MARGIN_S = 60;
 	/** The most laps one batch re-tries. */
-	private const PENDING_MAX = 60;
+	public const PENDING_MAX = 60;
 
 	/** Sheets of the car (fill on, following a Race Monitor race) from half an hour before their start to half an hour after their session ends. */
 	private function holdingPlans(string $assetId, ?string $planId = null): array {
