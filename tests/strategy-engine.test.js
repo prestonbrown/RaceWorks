@@ -134,6 +134,51 @@ test('pit stop refuels from fuel in car, litres added, seconds plugged or a full
 	assert.strictEqual(full.summary.stops, 1);
 });
 
+// The pit lap's burn split at the stop: before it from the old fuel, after the fill from the new.
+const pitLap = (extra) => laps([['G', '1:40'], ['G', '1:40'], ['G', '1:40'], ['G', '3:20', null, Object.assign({ is_pit: 1, full_tank: 1 }, extra)]]);
+
+test('pit lap split: box past the line, nearly the whole long lap is after the fill', () => {
+	const r = S.compute(imsPlan, pitLap({ stop_offset_ms: 5000, stop_ms: 60000 }));
+	const pit = r.rows[3];
+	near(pit.fuelBeforeStop, 79.5 - 3 * 1.95 - 1.95 * 5 / 140, 1e-9, 'before the stop: 5 s of 140 s moving');
+	near(pit.fuelLeft, 79.5 - 1.95 * 135 / 140, 1e-9, 'at the crossing: full less the 135 s driven after the fill');
+	near(r.summary.lapsToReserve, (79.5 - 1.95 * 135 / 140 - 2) / 1.95, 1e-9);
+});
+
+test('pit lap split: box before the line, nearly the whole lap is before the stop', () => {
+	const pit = S.compute(imsPlan, pitLap({ stop_offset_ms: 130000, stop_ms: 60000 })).rows[3];
+	near(pit.fuelBeforeStop, 79.5 - 3 * 1.95 - 1.95 * 130 / 140, 1e-9);
+	near(pit.fuelLeft, 79.5 - 1.95 * 10 / 140, 1e-9, 'about full at the crossing');
+});
+
+test('pit lap split: the measured L/lap counts only the laps driven since the fill', () => {
+	const rows = laps([['G', '1:40'], ['G', '3:20', null, { is_pit: 1, full_tank: 1, stop_offset_ms: 5000, stop_ms: 60000 }],
+		['G', '1:40'], ['G', '1:40'], ['G', '3:20', null, { is_pit: 1, fuel_added_l: 9, stop_offset_ms: 70000, stop_ms: 60000 }]]);
+	const r = S.compute(imsPlan, rows);
+	near(r.rows[4].measuredRate, 9 / (135 / 140 + 2 + 70 / 140), 1e-9, 'after the first fill 135 of 140 s, two laps, then 70 of 140 s to the stop');
+});
+
+test('pit lap split: a typed fuel in car on the pit row is the fuel at the line', () => {
+	const pit = S.compute(imsPlan, pitLap({ full_tank: 0, fuel_in_car_l: 60, stop_offset_ms: 5000, stop_ms: 60000 })).rows[3];
+	assert.strictEqual(pit.fuelLeft, 60);
+});
+
+test('pit lap split: a dash reading after the fill on the pit row is the measurement at the line', () => {
+	const rows = laps([['G', '1:40', null, { dash_fuel_used_l: 1.9 }], ['G', '1:40', null, { dash_fuel_used_l: 3.9 }], ['G', '1:40', null, { dash_fuel_used_l: 5.8 }],
+		['G', '3:20', null, { is_pit: 1, full_tank: 1, stop_offset_ms: 5000, stop_ms: 60000, dash_fuel_used_l: 1.5 }]]);
+	assert.strictEqual(S.compute(imsPlan, rows).rows[3].fuelLeft, 79.5 - 1.5);
+});
+
+test('pit lap split: no stop time (a crew tick only) keeps the whole lap before the fill', () => {
+	const pit = S.compute(imsPlan, pitLap({})).rows[3];
+	near(pit.fuelBeforeStop, 79.5 - 4 * 1.95, 1e-9);
+	assert.strictEqual(pit.fuelLeft, 79.5);
+	assert.strictEqual(S.pitSplit(pit), null);
+	assert.deepStrictEqual(S.pitSplit({ is_pit: 1, lap_ms: 200000, stop_offset_ms: 5000, stop_ms: 60000 }), { beforeMs: 5000, stoppedMs: 60000, afterMs: 135000 });
+	assert.strictEqual(S.pitSplit({ is_pit: 1, lap_ms: 200000, stop_offset_ms: 250000 }), null, 'a stop time outside the lap is not used');
+	assert.strictEqual(S.pitSplit({ is_pit: 0, lap_ms: 200000, stop_offset_ms: 5000 }), null, 'only on a pit row');
+});
+
 test('average green lap skips pit laps and out laps', () => {
 	const r = S.compute(imsPlan, laps([
 		['G', '1:35'], ['G', '1:37'],
@@ -997,10 +1042,15 @@ test('pace laps count when that driver is in the car', () => {
 	assert.strictEqual(d.firstLabel, 'P1');
 });
 
-test('blank rows after a stop belong to the next driver entered', () => {
-	const d = driveOf(imsPlan, [...lance(2), ['G', '3:00', 'lance', pit],
+test('a pit row with no driver and the blank rows after it belong to the next driver entered', () => {
+	const d = driveOf(imsPlan, [...lance(2), ['G', '3:00', null, { is_pit: 1, driver_person_id: null }],
 		['G', '1:50', null, blank], ['G', '1:40', null, blank], ['G', '1:40', 'cody']]);
-	assert.deepStrictEqual([d.driverId, d.ms, d.laps, d.firstLabel], ['cody', 110000 + 2 * 100000, 3, '4']);
+	assert.deepStrictEqual([d.driverId, d.ms, d.laps, d.firstLabel], ['cody', 180000 + 110000 + 2 * 100000, 4, '3']);
+});
+
+test('blank rows after a pit row naming the same driver are that driver\'s', () => {
+	const d = driveOf(imsPlan, [...lance(2), ['G', '3:00', 'lance', pit], ['G', '1:50', null, blank], ['G', '1:40', 'cody']]);
+	assert.deepStrictEqual([d.driverId, d.ms, d.firstLabel], ['cody', 100000, '5']);
 });
 
 test('blank rows within one driver\'s run are that driver\'s', () => {
@@ -1025,6 +1075,66 @@ test('no driver on the latest rows: counts from the last known change and says s
 test('no driver anywhere: time from the first row, driver unknown', () => {
 	const d = driveOf(imsPlan, [['G', '1:40', null, blank], ['G', '1:40', null, blank]]);
 	assert.deepStrictEqual([d.driverId, d.ms, d.unknown], [null, 200000, true]);
+});
+
+// Cody's rule: a pit row holds the driver getting in. Until the crew names one, the change is unknown.
+const maxPlan = Object.assign({}, imsPlan, { max_drive_ms: 240000, drive_warn_ms: 60000 });
+const blankPit = { is_pit: 1, driver_person_id: null };
+const carried = { driver_carried: 1 };
+
+test('a blank pit row and the carried rows after it are nobody\'s yet: driver change? at that pit', () => {
+	const rows = [...lance(3), ['G', '3:20', null, blankPit], ['G', '1:40', 'lance', carried]];
+	const d = driveOf(maxPlan, rows);
+	assert.deepStrictEqual([d.driverId, d.changeAtPit, d.state, d.ms], [null, '4', 'none', 300000], 'no "over max" for a driver who probably got out');
+	const st = S.driveStretches(S.compute(maxPlan, laps(rows)).rows);
+	assert.deepStrictEqual(st.map((x) => [x.driverId, x.ms, x.laps]), [['lance', 300000, 3], [null, 300000, 2]]);
+	assert.strictEqual(st[1].changeAtPit, '4');
+	assert.strictEqual(S.driveStretches(S.compute(maxPlan, laps([...lance(3), ['G', '3:20', null, blankPit], ['G', '1:40', 'lance']])).rows).length, 2,
+		'a row with no carried flag after a blank pit row is a copy too');
+});
+
+test('a change still unnamed at the next named stop stays nobody\'s', () => {
+	const st = S.driveStretches(S.compute(maxPlan, laps([...lance(2), ['G', '3:20', null, blankPit], ['G', '1:40', 'lance', carried],
+		['G', '3:20', 'max', pit], ['G', '1:40', 'max']])).rows);
+	assert.deepStrictEqual(st.map((x) => [x.driverId, x.ms, x.changeAtPit || null]), [['lance', 200000, null], [null, 300000, '3'], ['max', 300000, null]]);
+});
+
+test('driver change?: the worst case, the driver before having stayed in, stays visible against the max', () => {
+	const d = driveOf(maxPlan, [...lance(3), ['G', '3:20', null, blankPit], ['G', '1:40', 'lance', carried]]);
+	assert.deepStrictEqual([d.changeAtPit, d.stayedDriverId, d.stayedMs, d.stayedState], ['4', 'lance', 600000, 'over']);
+	const near = driveOf(Object.assign({}, maxPlan, { max_drive_ms: 540000 }), [...lance(3), ['G', '3:20', null, blankPit]]);
+	assert.deepStrictEqual([near.stayedMs, near.stayedState], [500000, 'near']);
+	const none = driveOf(imsPlan, [...lance(3), ['G', '3:20', null, blankPit]]);
+	assert.deepStrictEqual([none.stayedDriverId, none.stayedMs, none.stayedState], ['lance', 500000, 'none']);
+});
+
+test('the driver named on the pit row is the one who got in', () => {
+	const st = S.driveStretches(S.compute(maxPlan, laps([...lance(3), ['G', '3:20', 'cody', pit], ['G', '1:40', 'cody']])).rows);
+	assert.deepStrictEqual(st.map((x) => [x.driverId, x.ms]), [['lance', 300000], ['cody', 300000]]);
+});
+
+test('a driver the crew names after a blank pit row takes the pit row and the copies between', () => {
+	const st = S.driveStretches(S.compute(maxPlan, laps([...lance(3), ['G', '3:20', null, blankPit], ['G', '1:40', 'lance', carried],
+		['G', '1:40', 'cody', { driver_carried: 0 }]])).rows);
+	assert.deepStrictEqual(st.map((x) => [x.driverId, x.ms, x.firstLabel]), [['lance', 300000, '1'], ['cody', 400000, '4']]);
+});
+
+test('the crew confirming the same driver after a blank pit row: they stayed in, one stretch', () => {
+	const st = S.driveStretches(S.compute(maxPlan, laps([...lance(3), ['G', '3:20', null, blankPit], ['G', '1:40', 'lance', { driver_carried: 0 }]])).rows);
+	assert.deepStrictEqual(st.map((x) => [x.driverId, x.ms]), [['lance', 600000]]);
+});
+
+test('with the stop time known, the pit lap is split: up to the stop for the driver getting out, the rest for the one getting in', () => {
+	const stop = { is_pit: 1, stop_offset_ms: 5000, stop_ms: 60000 };
+	const st = S.driveStretches(S.compute(maxPlan, laps([...lance(3), ['G', '3:20', 'cody', stop], ['G', '1:40', 'cody']])).rows);
+	assert.deepStrictEqual(st.map((x) => [x.driverId, x.ms, x.laps]), [['lance', 305000, 3], ['cody', 295000, 2]]);
+	const box = S.driveStretches(S.compute(maxPlan, laps([...lance(3), ['G', '3:20', 'cody', Object.assign({}, stop, { stop_offset_ms: 130000 })]])).rows);
+	assert.deepStrictEqual(box.map((x) => [x.driverId, x.ms]), [['lance', 430000], ['cody', 70000]], 'box before the line: nearly the whole lap is the outgoing driver\'s');
+	const open = S.driveStretches(S.compute(maxPlan, laps([...lance(3), ['G', '3:20', null, Object.assign({}, blankPit, { stop_offset_ms: 5000, stop_ms: 60000 })]])).rows);
+	assert.deepStrictEqual(open.map((x) => [x.driverId, x.ms]), [['lance', 305000], [null, 195000]]);
+	const stays = S.driveStretches(S.compute(maxPlan, laps([...lance(3), ['G', '3:20', 'lance', stop]])).rows);
+	assert.deepStrictEqual(stays.map((x) => [x.driverId, x.ms]), [['lance', 500000]], 'the same driver staying in keeps the whole lap');
+	assert.strictEqual(S.pitSplit({ is_pit: 1, lap_ms: 200000, stop_offset_ms: 5000, stop_ms: 60000 }).afterMs, 135000);
 });
 
 test('every driver\'s longest unbroken stretch', () => {
