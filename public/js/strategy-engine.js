@@ -1795,6 +1795,14 @@
 	function driverView(drive) {
 		if (!drive || !drive.laps) { return null; }
 		var max = drive.maxMs || 0;
+		if (drive.changeAtPit) {
+			// Whose time it is isn't known until the crew names the driver: the worst case, the driver before staying in, sets the colour and the bar.
+			var sm = drive.stayedMs;
+			return {
+				state: drive.stayedState === 'near' || drive.stayedState === 'over' ? drive.stayedState : 'ok',
+				pct: max && sm !== null && sm !== undefined ? Math.min(100, sm / max * 100) : null
+			};
+		}
 		var state = drive.state === 'near' || drive.state === 'over' ? drive.state : 'ok';
 		if (drive.state === undefined && max) {
 			state = drive.ms >= max ? 'over' : (max - drive.ms <= DRIVE_NEAR_MS ? 'near' : 'ok');
