@@ -186,7 +186,7 @@
 				best = { back: back, r: r };
 			}
 		});
-		return best === null ? null : { rate: (used - best.r.used) / best.back, laps: best.back, fromLabel: best.r.row.label };
+		return best === null ? null : { rate: (used - best.r.used) / best.back, laps: best.back, fromLabel: best.r.row.label, fromIndex: best.r.i, fromUsed: best.r.used };
 	}
 
 	function compute(plan, laps) {
@@ -307,8 +307,16 @@
 					dashRate = (dashUsed - dashBaseUsed) / row.dashLaps;
 					row.dashRate = dashRate;
 					row.dashRecent = recentDashRate(dashReadings, row.dashLaps, dashUsed);
+					if (row.dashRecent) {
+						var rec = row.dashRecent;
+						rec.diffPct = dashRate > 0 ? Math.round(Math.abs(rec.rate - dashRate) / dashRate * 100) : null;
+						rec.noisy = rec.diffPct === null || rec.diffPct > 25;
+						var window = ordered.slice(rec.fromIndex + 1, index + 1);
+						rec.cautionLaps = window.some(function (w) { return (w.flag || 'G') !== 'G' || !!Number(w.fuel_save); });
+						rec.wholeLitres = Math.abs(dashUsed - Math.round(dashUsed)) < 0.001 && Math.abs(rec.fromUsed - Math.round(rec.fromUsed)) < 0.001;
+					}
 				}
-				dashReadings.push({ n: row.dashLaps, used: dashUsed, row: row });
+				dashReadings.push({ n: row.dashLaps, used: dashUsed, row: row, i: index });
 				if (!isPit) {
 					row.fuelSource = 'dash';
 				}
@@ -439,7 +447,7 @@
 					dashRate = afterFill;
 					row.dashRate = dashRate;
 					row.dashLaps = 1;
-					dashReadings.push({ n: 1, used: afterFill, row: row });
+					dashReadings.push({ n: 1, used: afterFill, row: row, i: index });
 				}
 			} else {
 				sinceStop += 1;
