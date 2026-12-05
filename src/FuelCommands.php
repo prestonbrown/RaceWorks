@@ -182,17 +182,43 @@ final class FuelCommands {
 	 * The stop must come from the same bridge as the undo lap: another install's
 	 * counter has its own numbering.
 	 *
-	 * @param array{refuels_channel: string, count: float, used_channel: string, unit: string, bridge_id: ?string} $undo
+	 * The stop record of the undone refuel (by its count and bridge) names
+	 * the row it ticked, which may not be the row whose lap saw the refuel
+	 * (the stop went on the lap holding it); a record still waiting for its
+	 * lap is cancelled instead. With no record, the row is found by its lap's count.
+	 *
+	 * @param array{refuels_channel: string, count: float, used_channel: string, unit: string, bridge_id: ?string, asset_id: ?string} $undo
 	 */
 	public static function undoStop(Scope $s, string $planId, int $undoSeq, array $undo): void {
 		$rows = $s->all(
 			'SELECT sl.id, sl.seq, sl.is_pit, sl.telemetry_pit, sl.telemetry_pit_crew, sl.dash_fuel_used_l, sl.telemetry_fuel_before_l, sl.notes, tl.stats_json, tl.bridge_id
 			 FROM strategy_laps sl LEFT JOIN telemetry_laps tl ON tl.id = sl.telemetry_lap_id AND tl.team_id = sl.team_id
-			 WHERE sl.team_id = :team_id AND sl.plan_id = :plan AND sl.deleted_at IS NULL AND sl.seq <= :seq ORDER BY sl.seq DESC',
-			['plan' => $planId, 'seq' => $undoSeq],
+			 WHERE sl.team_id = :team_id AND sl.plan_id = :plan AND sl.deleted_at IS NULL ORDER BY sl.seq DESC',
+			['plan' => $planId],
 		);
+		// The undone refuel's stop record names the row it ticked; one still
+		// waiting for its lap is cancelled, so it never ticks one.
+		$record = ($undo['asset_id'] ?? null) === null ? null : $s->one(
+			'SELECT id, strategy_lap_id, applied_at FROM telemetry_pit_stops WHERE team_id = :team_id AND asset_id = :asset AND refuel = 1
+			 AND refuel_count = :count AND bridge_id <=> :bridge ORDER BY start_at DESC LIMIT 1',
+			['asset' => $undo['asset_id'], 'count' => (int) $undo['count'], 'bridge' => $undo['bridge_id'] ?? null],
+		);
+		if ($record !== null && $record['applied_at'] === null) {
+			$s->execute('UPDATE telemetry_pit_stops SET applied_at = UTC_TIMESTAMP() WHERE id = :id AND team_id = :team_id', ['id' => $record['id']]);
+			return;
+		}
 		$stop = null;
 		foreach ($rows as $r) {
+			if ($record !== null && $record['strategy_lap_id'] !== null) {
+				if ($r['id'] === $record['strategy_lap_id']) {
+					$stop = (int) $r['telemetry_pit'] === 1 && (int) $r['telemetry_pit_crew'] === 0 ? $r : null;
+					break;
+				}
+				continue;
+			}
+			if ((int) $r['seq'] > $undoSeq) {
+				continue;
+			}
 			$last = (json_decode((string) $r['stats_json'], true) ?: [])[$undo['refuels_channel']]['last'] ?? null;
 			if ((int) $r['telemetry_pit'] === 1 && (int) $r['telemetry_pit_crew'] === 0 && is_numeric($last) && (float) $last === $undo['count']
 				&& $r['bridge_id'] === ($undo['bridge_id'] ?? null)) {

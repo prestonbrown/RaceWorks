@@ -85,6 +85,17 @@ final class Timing {
 	}
 
 	/**
+	 * The car's clock less official timing's now (ms): clockOffset() at the
+	 * car's latest matched lap, so the median of its latest matched laps.
+	 * Turns an official crossing into the car's (telemetry's) clock: crossing
+	 * + offset. 0 with no matched lap.
+	 */
+	public function latestClockOffset(string $assetId): int {
+		$at = $this->s->value('SELECT MAX(crossed_at) FROM timing_laps WHERE team_id = :team_id AND asset_id = :asset AND clock_offset_ms IS NOT NULL', ['asset' => $assetId]);
+		return $at === null ? 0 : $this->clockOffset($assetId, (string) $at);
+	}
+
+	/**
 	 * Keep the laps a run sheet's browser (or the bridge) saw for its car, and
 	 * fill the sheet when it's filling from official timing. With no $plan
 	 * the laps are only kept.
