@@ -193,6 +193,7 @@
 		var dashRate = null;             // measured litres/lap from the latest dash reading
 		var measuredRate = null;         // litres/lap of the last stint, from fuel measured at a stop
 		var dashHigh = null;             // the highest dash reading since the last stop or restart: {row, litres}
+		var fuelUncertain = false;       // a stop nobody ticked is guessed at: fuel left is a floor
 		var dashBase = 0;                // sinceStop where the dash count last started
 		var lastRates = ratesFor({ flag: 'G' }, p);
 
@@ -218,6 +219,7 @@
 				stintStartFuel = inCar;
 				usedThisStint = 0;
 				row.fuelSource = 'reading';
+				fuelUncertain = false;
 			} else {
 				fuel -= rates.burn;
 				usedThisStint += rates.burn;
@@ -245,7 +247,10 @@
 			} else if (dashUsed !== null && !isPit && dashHigh !== null && dashUsed < dashHigh.litres - DASH_DROP_L) {
 				row.dashRestart = { label: dashHigh.row.label, litres: dashHigh.litres };
 				restart = true;
-				stintStartFuel = p.capacity;
+				// How much went in is unknown: assume none, so fuel left never reads
+				// above the truth. Later readings count the burn from here.
+				stintStartFuel = fuel + dashUsed;
+				fuelUncertain = true;
 				dashBase = sinceStop;
 				dashHigh = { row: row, litres: dashUsed };
 			} else if (dashUsed !== null && (dashHigh === null || dashUsed >= dashHigh.litres)) {
@@ -366,7 +371,7 @@
 					// stint's real consumption is the measured litres per lap (the
 					// spreadsheet's reason for weighing jugs). Only meaningful when
 					// the last fill was a full one.
-					if (stintStartFuel >= p.capacity - 0.5 && lapsInStint > 0) {
+					if (!fuelUncertain && stintStartFuel >= p.capacity - 0.5 && lapsInStint > 0) {
 						row.measuredRate = measured / lapsInStint;
 						measuredRate = row.measuredRate;
 					}
@@ -375,6 +380,7 @@
 				usedThisStint = 0;
 				sinceStop = 0;
 				dashBase = 0;
+				fuelUncertain = false;
 				dashHigh = null;
 				if (afterFill !== null) {
 					// The reading at the line that ended the stop is the new stint's first lap.
@@ -411,6 +417,7 @@
 			row.raceLap = raceLap;
 			row.sinceStop = sinceStop;
 			row.fuelLeft = fuel;
+			if (fuelUncertain) { row.fuelUncertain = true; }
 			row.fuelBeforeStop = isPit ? fuelBeforeStop : null;
 			row.fuelAdded = added;
 			row.usedThisStint = usedThisStint;
@@ -530,11 +537,12 @@
 	 * Whether a pit row's dash reading was taken after the fill. A row is the car
 	 * as it crosses the line; when the box is past the line, the pit row's reading
 	 * is after the fill and belongs to the new stint. It shows as a reading below
-	 * the stint's highest so far; one that continues the rising count is the
+	 * the stint's highest by more than DASH_DROP_L (or below half of it, for a
+	 * short stint); one that continues the rising count is the
 	 * in-lap's, before the fill. Nothing to compare with means in-lap.
 	 */
 	function dashReadingIsAfterFill(isPit, litres, stintHigh) {
-		return !!isPit && stintHigh !== null && litres < stintHigh - 0.05;
+		return !!isPit && stintHigh !== null && (litres < stintHigh - DASH_DROP_L || litres < stintHigh / 2);
 	}
 
 	/** A live fuel sample older than this (ms) says nothing about the car now. */
