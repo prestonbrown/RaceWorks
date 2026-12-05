@@ -311,8 +311,8 @@
 						var rec = row.dashRecent;
 						rec.diffPct = dashRate > 0 ? Math.round(Math.abs(rec.rate - dashRate) / dashRate * 100) : null;
 						rec.noisy = rec.diffPct === null || rec.diffPct > 25;
-						var window = ordered.slice(rec.fromIndex + 1, index + 1);
-						rec.cautionLaps = window.some(function (w) { return (w.flag || 'G') !== 'G' || !!Number(w.fuel_save); });
+						var recentWindow = ordered.slice(rec.fromIndex + 1, index + 1);
+						rec.cautionLaps = recentWindow.some(function (w) { return (w.flag || 'G') !== 'G' || !!Number(w.fuel_save); });
 						rec.wholeLitres = Math.abs(dashUsed - Math.round(dashUsed)) < 0.001 && Math.abs(rec.fromUsed - Math.round(rec.fromUsed)) < 0.001;
 					}
 				}
