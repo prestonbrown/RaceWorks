@@ -611,6 +611,14 @@
 	function driveParts(s) {
 		var d = s.drive;
 		if (!d || !d.laps) { return null; }
+		if (d.changeAtPit) {
+			// Each row is the car at the line, so a pit row holds the driver who got in: until the crew names them, whose time it is isn't known.
+			return {
+				text: 'driver change?',
+				cls: 'warn', sub: '(pit at lap ' + d.changeAtPit + ') name who got in there', note: '',
+				title: 'Lap ' + d.changeAtPit + ' is a pit stop with no driver. A pit row holds the driver getting in; enter them there and the drive time picks up from that stop.'
+			};
+		}
 		var name = d.driverId ? (driverNames[d.driverId] || 'Driver') : 'Driver?';
 		var notes = [];
 		if (d.unknown) {
