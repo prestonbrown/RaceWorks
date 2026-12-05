@@ -476,6 +476,46 @@ test('dash rows carry the average L/lap since the fill', () => {
 	assert.strictEqual(r.dashLaps, 3);
 });
 
+test('recent dash rate: the last 3 laps from consecutive readings', () => {
+	const spec = [['G', '1:36', null, { dash_fuel_used_l: 3 }], ['G', '1:36', null, { dash_fuel_used_l: 6 }], ['G', '1:36', null, { dash_fuel_used_l: 9 }], ['G', '1:36', null, { dash_fuel_used_l: 13 }]];
+	const rows = S.compute(imsPlan, laps(spec)).rows;
+	assert.strictEqual(rows[1].dashRecent, null, 'two readings are not 2 laps apart');
+	near(rows[3].dashRecent.rate, 10 / 3, 1e-9, 'recent rate over 3 laps');
+	assert.strictEqual(rows[3].dashRecent.laps, 3);
+	assert.strictEqual(rows[3].dashRecent.fromLabel, '1');
+	near(rows[3].dashRate, 13 / 4, 1e-9, 'stint average unchanged');
+});
+
+test('recent dash rate: sparse readings use the reading nearest 3 laps back, at least 2', () => {
+	const spec = [['G', '1:36', null, { dash_fuel_used_l: 3 }], ['G', '1:36'], ['G', '1:36'], ['G', '1:36'], ['G', '1:36', null, { dash_fuel_used_l: 12 }], ['G', '1:36', null, { dash_fuel_used_l: 15 }], ['G', '1:36'], ['G', '1:36', null, { dash_fuel_used_l: 21 }]];
+	const rows = S.compute(imsPlan, laps(spec)).rows;
+	near(rows[4].dashRecent.rate, 9 / 4, 1e-9, 'the only earlier reading is 4 back');
+	near(rows[5].dashRecent.rate, 12 / 5, 1e-9, 'the reading 1 lap back is too close; the next is 5 back');
+	near(rows[7].dashRecent.rate, 3, 1e-9, 'of 2 and 3 laps back, the one at 3 is used');
+	assert.strictEqual(rows[7].dashRecent.laps, 3);
+});
+
+test('recent dash rate: no reading 2 or more laps back in the stint means none', () => {
+	const rows = S.compute(imsPlan, laps([['G', '1:36'], ['G', '1:36', null, { dash_fuel_used_l: 6 }], ['G', '1:36', null, { dash_fuel_used_l: 9 }]])).rows;
+	assert.strictEqual(rows[2].dashRecent, null);
+	assert.ok(rows[2].dashRate > 0);
+});
+
+test('recent dash rate: a reading lower than an earlier one is skipped as a baseline', () => {
+	const spec = [['G', '1:36', null, { dash_fuel_used_l: 3 }], ['G', '1:36', null, { dash_fuel_used_l: 9 }], ['G', '1:36', null, { dash_fuel_used_l: 6 }], ['G', '1:36', null, { dash_fuel_used_l: 9 }], ['G', '1:36', null, { dash_fuel_used_l: 12 }]];
+	const rows = S.compute(imsPlan, laps(spec)).rows;
+	near(rows[2].dashRecent.rate, 1.5, 1e-9, 'the lower reading skips the higher one before it');
+	near(rows[4].dashRecent.rate, 1, 1e-9, '3 laps back is the 9 at lap 2');
+	assert.strictEqual(rows[4].dashRecent.fromLabel, '2');
+});
+
+test('recent dash rate: readings do not cross a stop', () => {
+	const spec = [['G', '1:36', null, { dash_fuel_used_l: 3 }], ['G', '1:36', null, { dash_fuel_used_l: 6 }], ['G', '1:36', null, { dash_fuel_used_l: 9, is_pit: 1 }], ['G', '1:36', null, { dash_fuel_used_l: 3 }], ['G', '1:36', null, { dash_fuel_used_l: 6 }]];
+	const rows = S.compute(imsPlan, laps(spec)).rows;
+	assert.strictEqual(rows[4].dashRecent, null, 'only one earlier reading in the new stint');
+	near(rows[2].dashRecent.rate, 3, 1e-9, 'the in-lap reads against the stint before it');
+});
+
 test('your 8 h sheet: a 4-lap swing in the finish flips 10 stops to 11', () => {
 	// 80 L tank, 2 L reserve, 2.5 L/lap → 31.2 laps per tank; no stop time set.
 	const plan = Object.assign({}, imsPlan, { race_length_ms: 8 * 3600000, tank_capacity_l: 80, fuel_per_lap_l: 2.5, full_fill_seconds: null });

@@ -168,6 +168,23 @@
 	 * Run the lap log. Returns { rows, summary }: each row is the input lap
 	 * plus calculated fields; summary is the state after the last lap.
 	 */
+	// The dash reads whole litres, so one lap is +-30%. The recent rate is
+	// this reading against an earlier one in the dash count (the stint, or since
+	// a restart or an after-fill pit row), 2 to 5 laps back and as near 3 as
+	// there is (the farther on a tie). Earlier readings above this one are
+	// skipped. Returns null when none qualifies.
+	function recentDashRate(readings, n, used) {
+		var best = null;
+		readings.forEach(function (r) {
+			var back = n - r.n;
+			if (back < 2 || back > 5 || r.used > used) { return; }
+			if (best === null || Math.abs(back - 3) < Math.abs(best.back - 3) || (Math.abs(back - 3) === Math.abs(best.back - 3) && back > best.back)) {
+				best = { back: back, r: r };
+			}
+		});
+		return best === null ? null : { rate: (used - best.r.used) / best.back, laps: best.back, fromLabel: best.r.row.label };
+	}
+
 	function compute(plan, laps) {
 		var p = normalisePlan(plan);
 		var rows = [];
@@ -190,6 +207,7 @@
 		var stintDriver = null;
 		var stops = 0;
 		var prevPit = false;
+		var dashReadings = [];           // this stint's dash readings: {n, used, row}
 		var dashRate = null;             // measured litres/lap from the latest dash reading
 		var measuredRate = null;         // litres/lap of the last stint, from fuel measured at a stop
 		var dashHigh = null;             // the highest dash reading since the last stop or restart: {row, litres}
@@ -252,6 +270,7 @@
 				stintStartFuel = fuel + dashUsed;
 				fuelUncertain = true;
 				dashBase = sinceStop;
+				dashReadings = [];
 				dashHigh = { row: row, litres: dashUsed };
 			} else if (dashUsed !== null && (dashHigh === null || dashUsed >= dashHigh.litres)) {
 				dashHigh = { row: row, litres: dashUsed };
@@ -265,6 +284,8 @@
 				dashRate = dashUsed / (sinceStop - dashBase + 1);
 				row.dashRate = dashRate;
 				row.dashLaps = sinceStop - dashBase + 1;
+				row.dashRecent = recentDashRate(dashReadings, row.dashLaps, dashUsed);
+				dashReadings.push({ n: row.dashLaps, used: dashUsed, row: row });
 				if (!isPit) {
 					row.fuelSource = 'dash';
 				}
@@ -381,6 +402,7 @@
 				sinceStop = 0;
 				dashBase = 0;
 				fuelUncertain = false;
+				dashReadings = [];
 				dashHigh = null;
 				if (afterFill !== null) {
 					// The reading at the line that ended the stop is the new stint's first lap.
@@ -391,6 +413,7 @@
 					dashRate = afterFill;
 					row.dashRate = dashRate;
 					row.dashLaps = 1;
+					dashReadings.push({ n: 1, used: afterFill, row: row });
 				}
 			} else {
 				sinceStop += 1;
@@ -1251,6 +1274,7 @@
 		isCautionFlagText: isCautionFlagText,
 		compute: compute,
 		dashReadingIsAfterFill: dashReadingIsAfterFill,
+		recentDashRate: recentDashRate,
 		liveFuel: liveFuel,
 		forecast: forecast,
 		stats: stats,
