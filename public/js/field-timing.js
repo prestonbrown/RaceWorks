@@ -246,6 +246,7 @@
 		}).then(function (res) {
 			laps.forEach(function (x) { have[x.lap] = true; });
 			sentBest[key] = bestText;
+			if (light) { light.setAttribute('data-note', res && res.note ? String(res.note) : ''); }
 			if (timingStatus && res && res.note) { timingStatus.textContent = 'Official timing: ' + res.note; timingStatus.className = 'stale'; }
 		}).catch(function (err) {
 			// A car-number mismatch won't fix itself: stop sending.

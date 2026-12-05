@@ -1340,4 +1340,61 @@ test('driverView: the engine own state wins when it gives one; no max means no b
 	assert.strictEqual(free.state, 'ok');
 });
 
+// ── The pit window as a clock range ─────────────────────────────────────────
+
+test('windowClock: the window laps as a clock range in the track zone, from the same lap clock as the by time', () => {
+	const now = Date.UTC(2026, 11, 5, 20, 0, 0);   // 14:00 CST
+	const est = S.stopTime(stopIn({ nowMs: now, lastCrossingMs: now - 20000 }));
+	const w = S.windowClock(est, 'America/Chicago', now);
+	assert.strictEqual(w.from, S.clockText(est.earliestAt, 'America/Chicago', now).clock);
+	assert.strictEqual(w.to, S.clockText(est.latestAt, 'America/Chicago', now).clock);
+	assert.strictEqual(w.opensMs, est.earliestMs);
+	assert.strictEqual(w.closesMs, est.latestMs);
+	assert.strictEqual(w.open, false);
+	assert.strictEqual(w.text, w.from + '–' + w.to + ' CST');
+});
+
+test('windowClock: an open window starts now', () => {
+	const now = Date.UTC(2026, 11, 5, 20, 0, 0);
+	const est = S.stopTime(stopIn({ nowMs: now, lastCrossingMs: now - 20000, windows: [{ stop: 1, earliest: 20, latest: 24 }] }));
+	assert.strictEqual(est.status, 'window');
+	const w = S.windowClock(est, 'America/Chicago', now);
+	assert.strictEqual(w.open, true);
+	assert.strictEqual(w.from, '14:00');
+});
+
+test('windowClock: across midnight the later end carries +1', () => {
+	const now = Date.UTC(2026, 11, 6, 5, 50, 0);   // 23:50 CST on the 5th
+	const est = S.stopTime(stopIn({ nowMs: now, lastCrossingMs: now - 20000 }));
+	const w = S.windowClock(est, 'America/Chicago', now);
+	assert.strictEqual(w.from, '00:06');
+	assert.ok(w.text.endsWith('CST +1'), w.text);
+	assert.strictEqual(w.text, '00:06–00:13 CST +1');
+});
+
+test('windowClock: under caution the range uses the caution laps, later than green', () => {
+	const now = Date.UTC(2026, 11, 5, 20, 0, 0);
+	const green = S.stopTime(stopIn({ nowMs: now, lastCrossingMs: now - 20000 }));
+	const caution = S.stopTime(stopIn({ nowMs: now, lastCrossingMs: now - 20000, liveFlag: { live: true, stale: false, flag: 'Yellow' } }));
+	const g = S.windowClock(green, 'America/Chicago', now);
+	const c = S.windowClock(caution, 'America/Chicago', now);
+	assert.strictEqual(c.caution, true);
+	assert.ok(c.closesMs > g.closesMs && c.opensMs > g.opensMs);
+	assert.strictEqual(c.closesMs, caution.latestMs);
+});
+
+test('windowClock: nothing for a finish, a stop now or no estimate', () => {
+	assert.strictEqual(S.windowClock(null, 'America/Chicago', 0), null);
+	assert.strictEqual(S.windowClock({ status: 'finish' }, 'America/Chicago', 0), null);
+	assert.strictEqual(S.windowClock({ status: 'none' }, 'America/Chicago', 0), null);
+});
+
+test('problemChips: a note from the server about our laps is an amber chip', () => {
+	const f = okFeeds();
+	f.timing.note = 'Lap 12 is missing from official timing';
+	assert.deepStrictEqual(S.problemChips(f), [{ id: 'timing-note', level: 'amber', label: 'Timing: Lap 12 is missing from official timing', source: 'timing' }]);
+	f.timing.note = 'x'.repeat(80);
+	assert.ok(S.problemChips(f)[0].label.length <= 50);
+});
+
 console.log(`${passed} strategy engine tests passed` + (process.exitCode ? ' (some failed, see above)' : ''));

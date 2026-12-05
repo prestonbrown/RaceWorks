@@ -569,7 +569,7 @@
 		var count = function (ms) { return S.fmtMs(ms, false, 0); };
 		var tag = est.caution ? ' (under caution)' : '';
 		var parts = {
-			cls: est.caution ? 'warn' : '', opens: '', label: 'Pit by time' + tag,
+			cls: est.caution ? 'warn' : '', opens: '', closes: '', label: 'Pit by time' + tag,
 			title: 'Expecting ' + fmt(est.lapMs) + ' laps' + (est.caution ? ' under caution' : ' at green pace') + ', pit by lap ' + est.latestLap
 				+ (est.earliestLap !== est.latestLap ? ' (window from lap ' + est.earliestLap + ')' : '')
 				+ (est.caution ? '. Assumes ' + est.cautionLeft + ' more caution lap' + (est.cautionLeft === 1 ? '' : 's') + ', then green' : '')
@@ -580,8 +580,12 @@
 		if (est.status === 'now') {
 			return Object.assign(parts, { text: 'Stop now', sub: 'last lap to pit', cls: 'bad' });
 		}
-		parts.text = 'by ~' + clockOfDay(est.latestAt) + ' (in ' + count(est.latestMs) + ')';
-		if (est.status === 'wait') { parts.opens = 'window opens in ' + count(est.earliestMs); }
+		// The window's two ends come from the same lap clock as the by time.
+		var wc = S.windowClock(est, boot.zone, serverNow());
+		parts.text = '~' + wc.text;
+		parts.closes = 'closes in ' + count(est.latestMs);
+		parts.title += '. The window runs from ' + (wc.open ? 'now' : wc.from) + ' to ' + wc.to + ' ' + wc.zone + (est.caution ? ' if the caution lasts as assumed' : '');
+		if (est.status === 'wait') { parts.opens = 'opens in ' + count(est.earliestMs); }
 		else { parts.cls = est.caution ? 'warn' : 'good'; }
 		return parts;
 	}
@@ -597,6 +601,8 @@
 		div.textContent = x.text;
 		var opens = $('ro-stop-opens');
 		if (opens) { opens.textContent = x.opens; }
+		var closes = $('ro-stop-closes');
+		if (closes) { closes.textContent = x.closes; }
 		var note = $('ro-stops-note');
 		if (note) { note.textContent = stopsNote(stopEstimate(s)); }
 	}
@@ -776,12 +782,11 @@
 	function subLines(pn, lines) {
 		var d = document.createElement('div');
 		d.className = 'subs';
-		lines.forEach(function (line, i) {
-			if (i) { d.appendChild(document.createElement('br')); }
-			line.forEach(function (sp, j) {
-				if (j) { d.appendChild(cell('span', '·', 'sep')); }
-				d.appendChild(sp);
-			});
+		lines.forEach(function (line) {
+			var ln = document.createElement('div');
+			ln.className = 'ln';
+			line.forEach(function (sp) { ln.appendChild(sp); });
+			d.appendChild(ln);
 		});
 		pn.appendChild(d);
 		return d;
@@ -844,20 +849,19 @@
 		} else {
 			bigLine(stops, pi.kind === 'now' ? 'PIT NOW' : 'PIT IN ' + pi.laps, pi.kind === 'now' ? '' : (pi.laps === 1 ? 'lap' : 'laps'));
 			var w = s.windows[0];
-			var lines = [[seg(['by lap'], ' ', [String(s.pitByLap)]), seg(['window'], ' ', [w.earliest === w.latest ? 'lap ' + w.latest : w.earliest + '–' + w.latest])]];
-			var second = [];
+			var lines = [[seg(['window ' + (w.earliest === w.latest ? 'lap' : 'laps')], ' ', [w.earliest === w.latest ? String(w.latest) : w.earliest + '–' + w.latest])]];
 			if (sx) {
 				var clockSp = cell('span', sx.text, 'stop-time ' + sx.cls);
 				clockSp.id = 'ro-stop';
 				clockSp.title = sx.title;
-				second.push(clockSp);
+				lines.push([clockSp]);
 			}
-			second.push(seg([stopsLeft], ' ', ['stops left']));
-			lines.push(second);
-			var sd = subLines(stops, lines);
-			var opens = cell('span', sx ? sx.opens : '', 'opens');
-			opens.id = 'ro-stop-opens';
-			sd.appendChild(opens);
+			var closesSp = cell('span', sx ? sx.closes : '', 'stop-closes');
+			closesSp.id = 'ro-stop-closes';
+			var opensSp = cell('span', sx ? sx.opens : '', 'opens');
+			opensSp.id = 'ro-stop-opens';
+			lines.push([closesSp, opensSp, seg([stopsLeft], ' ', ['stops left'])]);
+			subLines(stops, lines);
 		}
 		liveTag(stops);
 		box.appendChild(stops);
@@ -960,7 +964,7 @@
 	var pinData = null;
 	function paintPinned() {
 		var box = $('pinned');
-		if (!box || box.hidden || !pinData || mode() !== 'race') { return; }
+		if (!box || box.hidden || document.body.classList.contains('hdr-pinned') || !pinData || mode() !== 'race') { return; }
 		var s = pinData.s;
 		var rc = raceClockParts(s);
 		box.textContent = '';
@@ -971,7 +975,12 @@
 		}
 		var pi = pinData.pi;
 		var pit = cell('span', '', 'pit' + (pi.kind === 'now' ? ' now' : (pi.soon && pi.kind === 'in' ? ' soon' : '')));
-		if (pi.kind === 'in') { pit.appendChild(cell('b', 'PIT IN ' + pi.laps)); pit.appendChild(document.createTextNode(' ')); pit.appendChild(cell('span', '(lap ' + s.pitByLap + ')', 'lv')); }
+		if (pi.kind === 'in') {
+			pit.appendChild(cell('b', 'PIT IN ' + pi.laps));
+			pit.appendChild(document.createTextNode(' '));
+			var wcp = S.windowClock(stopEstimate(s), boot.zone, serverNow());
+			pit.appendChild(cell('span', '(' + (s.windows[0].earliest === s.windows[0].latest ? 'lap ' : 'laps ') + (s.windows[0].earliest === s.windows[0].latest ? s.windows[0].latest : s.windows[0].earliest + '–' + s.windows[0].latest) + (wcp ? ' · ' + wcp.text : '') + ')', 'lv'));
+		}
 		else { pit.appendChild(cell('b', pi.kind === 'now' ? 'PIT NOW' : (s.burnRate ? 'NO STOP' : '—'))); }
 		box.appendChild(pit);
 		var fuelSp = cell('span', '', '');
@@ -1270,7 +1279,7 @@
 			win.title = 'Stop ' + w.no + ': any lap from ' + w.earliest + ' to ' + w.latest;
 			if (driveStopNote(s, w)) {
 				win.className += ' over-max';
-				win.title += ' (' + driveStopNote(s, w) + ', by lap ' + s.drive.changeLap + ')';
+				win.title += ' (' + driveStopNote(s, w) + (s.drive.changeLap !== null && s.drive.changeLap !== undefined ? ', by lap ' + s.drive.changeLap : '') + ')';
 			}
 			if ((frac(w.latest) - frac(w.earliest - 1)) * track.clientWidth >= range.length * 6 + 8) {
 				win.appendChild(cell('span', w.no + '·', 'race-window-no'));
@@ -2472,6 +2481,9 @@
 		}
 		var hdr = $('hdr');
 		document.documentElement.style.setProperty('--hdr-h', on && hdr ? hdr.offsetHeight + 'px' : '0px');
+		// A flag banner sticks above the pinned header; the header and the lap box sit below it.
+		var ban = $('flag-banner');
+		document.documentElement.style.setProperty('--ban-h', on && ban && !ban.hidden ? ban.offsetHeight + 'px' : '0px');
 		pinVisibility();
 	}
 	function togglePin() {
@@ -2482,7 +2494,11 @@
 	if ($('pinbtn')) { $('pinbtn').addEventListener('click', togglePin); }
 	if ($('menu-pin')) { $('menu-pin').addEventListener('click', togglePin); }
 	if (phoneQuery.addEventListener) { phoneQuery.addEventListener('change', applyPin); }
-	if (window.ResizeObserver && $('hdr')) { new ResizeObserver(function () { if (document.body.classList.contains('hdr-pinned')) { applyPin(); } }).observe($('hdr')); }
+	if (window.ResizeObserver && $('hdr')) {
+		var pinWatch = new ResizeObserver(function () { if (document.body.classList.contains('hdr-pinned')) { applyPin(); } });
+		pinWatch.observe($('hdr'));
+		if ($('flag-banner')) { pinWatch.observe($('flag-banner')); }
+	}
 	applyPin();
 
 	// A live session is expected while this sheet's race is on (from half an hour before the green flag to half an hour after the flag).
@@ -2518,6 +2534,7 @@
 				kind: tim ? tim.getAttribute('data-kind') : '',
 				ageS: tim && tim.getAttribute('data-age') !== '' ? Number(tim.getAttribute('data-age')) : null,
 				rejected: !!tim && tim.hasAttribute('data-reject'),
+				note: tim ? (tim.getAttribute('data-note') || '') : '',
 				expected: sessionExpected()
 			}
 		});
@@ -2542,7 +2559,7 @@
 	// Live timing's own script recolours its light; follow it.
 	if ($('light-timing') && window.MutationObserver) {
 		new MutationObserver(function () { safely('problems', renderProblems); paintPinned(); })
-			.observe($('light-timing'), { attributes: true, attributeFilter: ['data-state', 'data-kind', 'data-age', 'data-reject'] });
+			.observe($('light-timing'), { attributes: true, attributeFilter: ['data-state', 'data-kind', 'data-age', 'data-reject', 'data-note'] });
 	}
 
 	// ── Race-control flags (Flagtronics via telemetry) ──────────────────────

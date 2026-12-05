@@ -1607,6 +1607,25 @@
 		return { clock: clock, zone: label, text: clock + ' ' + label + day };
 	}
 
+	/**
+	 * The stop window as a clock range, for the same laps as the lap window:
+	 * both ends come from stopTime's lap clock (the pace and caution rules of
+	 * the "by" time). An open window starts now. The day marker is on the end
+	 * ("23:50–00:13 CST +1"). Null when there is no window to show.
+	 */
+	function windowClock(est, zone, nowMs) {
+		if (!est || (est.status !== 'wait' && est.status !== 'window')) { return null; }
+		var open = est.status === 'window';
+		var from = clockText(open ? nowMs : est.earliestAt, zone, nowMs);
+		var to = clockText(est.latestAt, zone, nowMs);
+		return {
+			open: open, caution: !!est.caution,
+			from: from.clock, to: to.clock, zone: to.zone,
+			text: from.clock + '–' + to.clock + ' ' + to.zone + to.text.slice(to.clock.length + 1 + to.zone.length),
+			opensMs: open ? 0 : est.earliestMs, closesMs: est.latestMs
+		};
+	}
+
 	/** "PIT IN 6": laps from the last lap done to the last lap of the next stop window. */
 	function pitIn(s) {
 		var w = s && s.windows && s.windows.length ? s.windows[0] : null;
@@ -1656,6 +1675,9 @@
 		}
 		var l = feeds && feeds.timing;
 		if (l && l.set && l.on) {
+			if (l.note) {
+				chips.push({ id: 'timing-note', level: 'amber', label: 'Timing: ' + (l.note.length > 40 ? l.note.slice(0, 39) + '…' : l.note), source: 'timing' });
+			}
 			if (l.rejected) {
 				chips.push({ id: 'timing-rejected', level: 'red', label: 'Timing: laps rejected', source: 'timing' });
 			} else if (l.state === 'bad') {
@@ -1693,6 +1715,7 @@
 
 	return {
 		clockText: clockText,
+		windowClock: windowClock,
 		pitIn: pitIn,
 		shortAge: shortAge,
 		problemChips: problemChips,
