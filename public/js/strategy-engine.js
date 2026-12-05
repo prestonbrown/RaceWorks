@@ -689,6 +689,14 @@
 		return out;
 	}
 
+	/** Time in the car against the max: 'none' with no max, 'ok', 'near' within the warning, 'over' at or past it. */
+	function driveState(ms, p) {
+		if (!p.maxDriveMs) {
+			return 'none';
+		}
+		return ms >= p.maxDriveMs ? 'over' : (p.maxDriveMs - ms <= p.driveWarnMs ? 'near' : 'ok');
+	}
+
 	/** The lap time to assume where none is known: the average green lap, else the plan's target, else 0. */
 	function paceMs(s, p) {
 		return Math.round(s.avgGreenMs || p.targetMs || 0);
@@ -709,6 +717,8 @@
 	 *   lap fits. Null with no pace yet.
 	 * - A stop whose window opens after that lap is overBeforeStop; one whose
 	 *   window holds it is inWindowStop.
+	 * - With changeAtPit, the worst case: stayedMs, the driver before's time
+	 *   had they stayed in (stayedDriverId), and its stayedState.
 	 */
 	function driveNow(rows, s, p) {
 		var all = driveStretches(rows, paceMs(s, p));
@@ -717,17 +727,24 @@
 		var d = {
 			driverId: cur.driverId, ms: cur.ms, laps: cur.laps, firstLabel: cur.firstLabel,
 			blankLaps: cur.blankLaps, unknown: cur.blankLaps > 0 || cur.driverId === null, estimatedLaps: cur.estimatedLaps,
-			changeAtPit: cur.changeAtPit || null,
+			changeAtPit: cur.changeAtPit || null, stayedDriverId: null, stayedMs: null, stayedState: null,
 			maxMs: max, warnMs: p.driveWarnMs, leftMs: null, afterFlag: false, state: 'none',
 			changeLap: null, changeInMs: null, changeNow: false, overBeforeStop: null, inWindowStop: null
 		};
-		// A change at a stop nobody has named yet: whose time it is isn't known, so no max either way.
+		// A change at a stop nobody has named yet: whose time it is isn't
+		// known. The worst case stays in view: the driver before stayed in.
+		if (d.changeAtPit && all.length > 1) {
+			var prev = all[all.length - 2];
+			d.stayedDriverId = prev.driverId;
+			d.stayedMs = prev.ms + cur.ms;
+			d.stayedState = driveState(d.stayedMs, p);
+		}
 		if (!max || d.changeAtPit) {
 			return d;
 		}
 		d.leftMs = Math.max(max - cur.ms, 0);
 		d.afterFlag = d.leftMs >= s.timeLeftMs;
-		d.state = cur.ms >= max ? 'over' : (max - cur.ms <= p.driveWarnMs ? 'near' : 'ok');
+		d.state = driveState(cur.ms, p);
 		var lapMs = paceMs(s, p);
 		if (d.state === 'over' || d.afterFlag || !lapMs) {
 			return d;

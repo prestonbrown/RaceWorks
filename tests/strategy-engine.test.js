@@ -1099,6 +1099,15 @@ test('a change still unnamed at the next named stop stays nobody\'s', () => {
 	assert.deepStrictEqual(st.map((x) => [x.driverId, x.ms, x.changeAtPit || null]), [['lance', 200000, null], [null, 300000, '3'], ['max', 300000, null]]);
 });
 
+test('driver change?: the worst case, the driver before having stayed in, stays visible against the max', () => {
+	const d = driveOf(maxPlan, [...lance(3), ['G', '3:20', null, blankPit], ['G', '1:40', 'lance', carried]]);
+	assert.deepStrictEqual([d.changeAtPit, d.stayedDriverId, d.stayedMs, d.stayedState], ['4', 'lance', 600000, 'over']);
+	const near = driveOf(Object.assign({}, maxPlan, { max_drive_ms: 540000 }), [...lance(3), ['G', '3:20', null, blankPit]]);
+	assert.deepStrictEqual([near.stayedMs, near.stayedState], [500000, 'near']);
+	const none = driveOf(imsPlan, [...lance(3), ['G', '3:20', null, blankPit]]);
+	assert.deepStrictEqual([none.stayedDriverId, none.stayedMs, none.stayedState], ['lance', 500000, 'none']);
+});
+
 test('the driver named on the pit row is the one who got in', () => {
 	const st = S.driveStretches(S.compute(maxPlan, laps([...lance(3), ['G', '3:20', 'cody', pit], ['G', '1:40', 'cody']])).rows);
 	assert.deepStrictEqual(st.map((x) => [x.driverId, x.ms]), [['lance', 300000], ['cody', 300000]]);
