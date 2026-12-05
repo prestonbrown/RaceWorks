@@ -176,6 +176,7 @@
 		var stintStartFuel = p.startFuel;
 		var usedThisStint = 0;
 		var sinceStop = 0;
+		var afterFillShare = 0;      // the share of the last pit lap driven after its fill
 		var raceLap = 0;
 		var paceLap = 0;
 		var elapsed = 0;                 // race time from the green flag (pace laps excluded)
@@ -208,6 +209,12 @@
 			var excluded = !!Number(lap.excluded);
 			var row = Object.assign({}, lap);
 			row.fuelSource = null;
+			// A stop whose time in the lap is known: the lap's burn is split at
+			// it, the part driven before the stop from the old fuel, the part
+			// after the fill from the new, so fuel left is the fuel as the car
+			// crosses the line. With no stop time, the whole lap is before the fill.
+			var split = pitSplit(lap);
+			var beforeShare = split && split.beforeMs + split.afterMs > 0 ? split.beforeMs / (split.beforeMs + split.afterMs) : 1;
 
 			// Fuel typed into "Fuel in car" is the fuel left at the end of this
 			// row (the sheet's F = M). On a pit lap it's handled with the stop below.
@@ -217,8 +224,8 @@
 				usedThisStint = 0;
 				row.fuelSource = 'reading';
 			} else {
-				fuel -= rates.burn;
-				usedThisStint += rates.burn;
+				fuel -= rates.burn * beforeShare;
+				usedThisStint += rates.burn * beforeShare;
 			}
 
 			// Dash reading: litres the car says it has used since the last fill.
@@ -298,7 +305,8 @@
 			var measured = null;     // litres measured going in (typed or weighed), uncapped
 			if (isPit) {
 				stops += 1;
-				var lapsInStint = sinceStop + 1;   // laps since the last fill, including this in-lap
+				// Laps since the last fill: the part of the last pit lap after it, the laps between, this lap up to the stop.
+				var lapsInStint = afterFillShare + sinceStop + beforeShare;
 				var addedL = num(lap.fuel_added_l);
 				var plugged = num(lap.seconds_plugged);
 				var jugs = p.jugStops[stops];
@@ -350,6 +358,12 @@
 				stintStartFuel = fuel;
 				usedThisStint = 0;
 				sinceStop = 0;
+				afterFillShare = 1 - beforeShare;
+				// A typed "fuel in car" is the fuel at the line already (F = M).
+				if (row.fuelSource !== 'reading') {
+					fuel -= rates.burn * afterFillShare;
+					usedThisStint = rates.burn * afterFillShare;
+				}
 			} else {
 				sinceStop += 1;
 			}
@@ -486,6 +500,22 @@
 		summary.windows = stopWindows(p, raceLap, fuel, lastRates.racing, summary.finishLap);
 		summary.runs = runsOf(rows, p);
 		return { rows: rows, summary: summary };
+	}
+
+	/**
+	 * A pit row's lap split at the stop, from the stop time telemetry put on
+	 * it: {beforeMs (lap start to the car stopping), stoppedMs, afterMs
+	 * (driving off to the crossing)}. Null on other rows, or with no stop time
+	 * inside the lap (a crew tick on its own).
+	 */
+	function pitSplit(row) {
+		var lapMs = num(row.lap_ms);
+		var before = num(row.stop_offset_ms);
+		if (!Number(row.is_pit) || lapMs === null || before === null || before < 0 || before > lapMs) {
+			return null;
+		}
+		var stopped = Math.min(Math.max(num(row.stop_ms) || 0, 0), lapMs - before);
+		return { beforeMs: before, stoppedMs: stopped, afterMs: lapMs - before - stopped };
 	}
 
 	/** A live fuel sample older than this (ms) says nothing about the car now. */
@@ -1186,6 +1216,7 @@
 		compute: compute,
 		liveFuel: liveFuel,
 		forecast: forecast,
+		pitSplit: pitSplit,
 		stats: stats,
 		pressureMethod: pressureMethod,
 		fuelPlan: fuelPlan,

@@ -545,6 +545,25 @@ final class Telemetry {
 			return false;
 		}
 		$num = fn ($k, $max) => is_numeric($item[$k] ?? null) && abs((float) $item[$k]) <= $max ? round((float) $item[$k], 6) : null;
+		// A refuel the refuel count already kept for this stop becomes this
+		// record (keeping its count and fuel after), to be placed again by
+		// the stop's own times.
+		$refuel = empty($item['refuel']) ? null : $this->s->one(
+			'SELECT id FROM telemetry_pit_stops WHERE team_id = :team_id AND asset_id = :asset AND source = \'refuel\'
+			 AND start_at BETWEEN :early AND :late ORDER BY start_at LIMIT 1',
+			['asset' => $session['asset_id'], 'early' => self::dt($startMs - self::SAME_STOP_AFTER_S * 1000), 'late' => self::dt($endMs + self::SAME_STOP_BEFORE_S * 1000)],
+		);
+		if ($refuel !== null) {
+			$this->s->execute(
+				'UPDATE IGNORE telemetry_pit_stops SET source = \'bridge\', session_id = :session, bridge_id = :bridge, start_at = :start, end_at = :end,
+				 trusted = :trusted, used_before_l = COALESCE(used_before_l, :used), lat = :lat, lon = :lon, dist_from_line_m = :dist, applied_at = NULL
+				 WHERE id = :id AND team_id = :team_id',
+				['id' => $refuel['id'], 'session' => $session['id'], 'bridge' => $bridge, 'start' => self::dt($startMs), 'end' => self::dt($endMs),
+					'trusted' => empty($item['trusted']) ? 0 : 1, 'used' => self::litres($item['used_before_l'] ?? null, 'L'),
+					'lat' => $num('lat', 90), 'lon' => $num('lon', 180), 'dist' => $num('dist_from_line_m', 100000)],
+			);
+			return true;
+		}
 		$this->s->execute(
 			'INSERT IGNORE INTO telemetry_pit_stops (id, team_id, session_id, asset_id, bridge_id, source, start_at, end_at, refuel, refuel_count, trusted, used_before_l, lat, lon, dist_from_line_m)
 			 VALUES (:id, :team_id, :session, :asset, :bridge, :source, :start, :end, :refuel, :count, :trusted, :used, :lat, :lon, :dist)',
@@ -584,8 +603,8 @@ final class Telemetry {
 	/**
 	 * A run sheet's rows in order, each with crossing_ms: when its lap ended
 	 * on the car's (telemetry's) clock. Official timing's crossing first
-	 * (moved by the car's clock offset), else the telemetry lap's end, else
-	 * when the row was typed.
+	 * (moved by the car's latest clock offset), else the telemetry lap's end,
+	 * else when the row was typed.
 	 */
 	private function stopRows(string $planId, string $assetId): array {
 		$rows = $this->s->all(
@@ -599,7 +618,7 @@ final class Telemetry {
 		$offset = null;
 		foreach ($rows as &$r) {
 			if ($r['tm_crossed_at'] !== null) {
-				$offset ??= (new Timing($this->s))->clockOffset($assetId, (string) $r['tm_crossed_at']);
+				$offset ??= (new Timing($this->s))->latestClockOffset($assetId);
 				$r['crossing_ms'] = self::dtToMs((string) $r['tm_crossed_at']) + $offset;
 			} elseif ($r['tl_end_at'] !== null) {
 				$r['crossing_ms'] = self::dtToMs((string) $r['tl_end_at']);
@@ -643,7 +662,16 @@ final class Telemetry {
 				$endMs = self::dtToMs($stop['end_at']);
 				$index = self::stopRowIndex(array_column($rows, 'crossing_ms'), $startMs);
 				// Not posted yet, or behind a row with no crossing (a lap telemetry missed): can't be placed yet.
-				if ($index === null || ($index > 0 && $rows[$index - 1]['crossing_ms'] === null)) {
+				if ($index === null) {
+					return;
+				}
+				if ($index > 0 && $rows[$index - 1]['crossing_ms'] === null) {
+					// Say so on that row once the stop has waited a while: nothing will give it a crossing.
+					$gap = $rows[$index - 1];
+					if ($gap['notes'] === null && (int) $this->s->value('SELECT created_at < UTC_TIMESTAMP() - INTERVAL ' . self::STOP_WAIT_NOTE_S . ' SECOND FROM telemetry_pit_stops WHERE id = :id AND team_id = :team_id', ['id' => $stop['id']]) === 1) {
+						self::write($this->s, 'strategy_laps', $gap['id'], ['notes' => sprintf(self::STOP_WAITING_NOTE, gmdate('H:i:s', intdiv($startMs, 1000)))]);
+						$this->s->execute('UPDATE strategy_plans SET revision = revision + 1 WHERE id = :id AND team_id = :team_id', ['id' => $planId]);
+					}
 					return;
 				}
 				$target = $rows[$index];
@@ -681,37 +709,96 @@ final class Telemetry {
 						}
 					}
 					self::write($this->s, 'strategy_laps', $target['id'], $values);
+					$target['is_pit'] = 1;
 					self::reconcile($this->s, $planId);
 					$this->s->execute('UPDATE strategy_plans SET revision = revision + 1 WHERE id = :id AND team_id = :team_id', ['id' => $planId]);
 				}
+				// The row holding the stop's tick: the target, else the near row whose tick settled it.
+				$holder = $target;
+				foreach (array_filter($near) as $r) {
+					$holder = (int) $holder['is_pit'] === 1 || (int) $r['is_pit'] !== 1 ? $holder : $r;
+				}
+				$this->stampStop($planId, $stop, $holder, $rows, $index);
 				$this->s->execute('UPDATE telemetry_pit_stops SET applied_at = UTC_TIMESTAMP() WHERE id = :id AND team_id = :team_id', ['id' => $stop['id']]);
 			});
 		}
 	}
 
+	/** How long a stop waits behind a row with no crossing before the sheet says so. */
+	private const STOP_WAIT_NOTE_S = 300;
+	public const STOP_WAITING_NOTE = 'pit stop at %s UTC waits: this lap has no crossing time';
+
 	/**
-	 * Keep a refuel the refuel count found as a stop of the car at the time
-	 * the count went up (or the start of the bridge's pit_stop for it, when
-	 * that came first), applied already when it went on the lap that found it.
+	 * Note on a stop record the row holding its tick ($holder: the lap the
+	 * stop is in, or the crew's tick that settled it), and on that row, when
+	 * it is the ticked lap the stop is in ($rows[$index]), the stop's time in
+	 * its lap: stop_offset_ms from the line before to the car stopping,
+	 * stop_ms stood still. The bridge's stop, which saw the car stop and go,
+	 * replaces a time from the refuel count (when the level rose).
 	 */
-	private function recordRefuel(array $lap, array $fuel, bool $applied): void {
-		$this->s->execute(
-			'INSERT IGNORE INTO telemetry_pit_stops (id, team_id, session_id, asset_id, bridge_id, source, start_at, end_at, refuel, refuel_count, trusted, used_before_l, used_after_l, applied_at)
-			 VALUES (:id, :team_id, :session, :asset, :bridge, \'refuel\', :at, :at2, 1, :count, :trusted, :before, :after, ' . ($applied ? 'UTC_TIMESTAMP()' : 'NULL') . ')',
-			['id' => Uuid::v7(), 'session' => $lap['session_id'], 'asset' => $lap['asset_id'], 'bridge' => $lap['bridge_id'] ?? null,
-				'at' => self::dt($fuel['at_ms']), 'at2' => self::dt($fuel['at_ms']), 'count' => $fuel['count'], 'trusted' => $fuel['before'] !== null ? 1 : 0,
-				'before' => $fuel['before'], 'after' => $fuel['after']],
-		);
+	private function stampStop(string $planId, array $stop, array $holder, array $rows, int $index): void {
+		$this->s->execute('UPDATE telemetry_pit_stops SET strategy_lap_id = :row WHERE id = :id AND team_id = :team_id', ['row' => $holder['id'], 'id' => $stop['id']]);
+		$target = $rows[$index];
+		if ($holder['id'] !== $target['id'] || (int) $holder['is_pit'] !== 1 || ($target['stop_offset_ms'] !== null && $stop['source'] !== 'bridge')) {
+			return;
+		}
+		$prev = null;
+		for ($i = $index - 1; $i >= 0 && $prev === null; $i--) {
+			$prev = $rows[$i]['crossing_ms'];
+		}
+		if ($prev === null) {
+			return;
+		}
+		$startMs = self::dtToMs($stop['start_at']);
+		self::write($this->s, 'strategy_laps', $target['id'], ['stop_offset_ms' => $startMs - $prev, 'stop_ms' => self::dtToMs($stop['end_at']) - $startMs]);
+		$this->s->execute('UPDATE strategy_plans SET revision = revision + 1 WHERE id = :id AND team_id = :team_id', ['id' => $planId]);
 	}
 
-	/** The start of the bridge's pit_stop that a refuel at $atMs belongs to, else $atMs. */
-	private function bridgeStopStart(string $assetId, int $atMs): int {
-		$start = $this->s->value(
-			'SELECT start_at FROM telemetry_pit_stops WHERE team_id = :team_id AND asset_id = :asset AND source = \'bridge\' AND refuel = 1
+	/**
+	 * Keep a refuel the refuel count found as a stop of the car, at the time
+	 * the count went up. One inside the bridge's pit_stop for it is that stop:
+	 * the bridge's record takes the count and the fuel after the fill. On the
+	 * row the lap filled ($rowId) it is applied there already; otherwise
+	 * applyPitStops() puts it on its lap.
+	 */
+	private function recordRefuel(array $lap, array $fuel, array $plan, ?string $rowId): void {
+		$bridge = $this->bridgeStop($lap['asset_id'], $fuel['at_ms']);
+		if ($bridge !== null) {
+			$this->s->execute(
+				'UPDATE telemetry_pit_stops SET used_after_l = :after, refuel_count = COALESCE(:count, refuel_count) WHERE id = :id AND team_id = :team_id',
+				['after' => $fuel['after'], 'count' => $fuel['count'], 'id' => $bridge['id']],
+			);
+			$id = $bridge['id'];
+		} else {
+			$id = Uuid::v7();
+			$this->s->execute(
+				'INSERT IGNORE INTO telemetry_pit_stops (id, team_id, session_id, asset_id, bridge_id, source, start_at, end_at, refuel, refuel_count, trusted, used_before_l, used_after_l)
+				 VALUES (:id, :team_id, :session, :asset, :bridge, \'refuel\', :at, :at2, 1, :count, :trusted, :before, :after)',
+				['id' => $id, 'session' => $lap['session_id'], 'asset' => $lap['asset_id'], 'bridge' => $lap['bridge_id'] ?? null,
+					'at' => self::dt($fuel['at_ms']), 'at2' => self::dt($fuel['at_ms']), 'count' => $fuel['count'], 'trusted' => $fuel['before'] !== null ? 1 : 0,
+					'before' => $fuel['before'], 'after' => $fuel['after']],
+			);
+		}
+		if ($rowId === null) {
+			return;
+		}
+		$this->s->execute('UPDATE telemetry_pit_stops SET applied_at = COALESCE(applied_at, UTC_TIMESTAMP()) WHERE id = :id AND team_id = :team_id', ['id' => $id]);
+		$stop = $this->s->find('telemetry_pit_stops', $id);
+		$rows = $this->stopRows($plan['id'], $lap['asset_id']);
+		foreach ($rows as $i => $r) {
+			if ($r['id'] === $rowId && $stop !== null) {
+				$this->stampStop($plan['id'], $stop, $r, $rows, $i);
+			}
+		}
+	}
+
+	/** The bridge's pit_stop with a refuel that a refuel at $atMs falls in (a minute either side), or null. */
+	private function bridgeStop(string $assetId, int $atMs): ?array {
+		return $this->s->one(
+			'SELECT * FROM telemetry_pit_stops WHERE team_id = :team_id AND asset_id = :asset AND source = \'bridge\' AND refuel = 1
 			 AND start_at <= :late AND end_at >= :early ORDER BY start_at DESC LIMIT 1',
 			['asset' => $assetId, 'late' => self::dt($atMs + self::SAME_STOP_BEFORE_S * 1000), 'early' => self::dt($atMs - self::SAME_STOP_AFTER_S * 1000)],
 		);
-		return $start === null ? $atMs : self::dtToMs((string) $start);
 	}
 
 	// ── Run sheet lap log ─────────────────────────────────────────────────────
@@ -871,7 +958,7 @@ final class Telemetry {
 		$out = ['ok' => true, 'refuel' => $refuel, 'at_line' => null, 'before' => null, 'after' => null, 'undo' => null, 'at_ms' => null, 'count' => null];
 		if ($net < 0 && is_numeric($stats[$refCh]['first'] ?? null)) {
 			$out['undo'] = ['refuels_channel' => $refCh, 'count' => (float) $stats[$refCh]['first'], 'used_channel' => $ch, 'unit' => $unit,
-				'bridge_id' => $lap['bridge_id'] ?? null];
+				'bridge_id' => $lap['bridge_id'] ?? null, 'asset_id' => $lap['asset_id'] ?? null];
 		}
 		if (!$refuel) {
 			$out['at_line'] = $trustedAll ? self::litres($used['last'] ?? null, $unit) : null;
@@ -1006,7 +1093,7 @@ final class Telemetry {
 			$pace = $linked['flag'] === 'P';
 			$here = $this->refuelHere($fuel, $lap, $plan, $linked, $pace);
 			self::write($this->s, 'strategy_laps', $linked['id'], self::fuelValues($here ? $fuel : ['refuel' => false] + $fuel, $linked, (int) $lap['laps_skipped'], $pace));
-			$this->keepRefuel($fuel, $lap, $here, $pace);
+			$this->keepRefuel($fuel, $lap, $plan, $here, $pace, $linked['id']);
 			$fuel['undo'] === null || FuelCommands::undoStop($this->s, $plan['id'], (int) $linked['seq'], $fuel['undo']);
 			self::reconcile($this->s, $plan['id']);
 			$this->s->execute('UPDATE strategy_plans SET revision = revision + 1 WHERE id = :id AND team_id = :team_id', ['id' => $plan['id']]);
@@ -1089,6 +1176,7 @@ final class Telemetry {
 		} elseif ($raceFlag !== null && ($target['flag'] ?? null) !== 'P') {
 			$values += ['flag' => $raceFlag, 'telemetry_flag' => 1];
 		}
+		$rowId = $target['id'] ?? Uuid::v7();
 		if ($target !== null) {
 			self::write($this->s, 'strategy_laps', $target['id'], $values);
 		} else {
@@ -1099,10 +1187,10 @@ final class Telemetry {
 				$this->s->insert('strategy_laps', ['plan_id' => $plan['id'], 'seq' => $blank, 'flag' => $pace ? 'P' : $flag, 'telemetry_placeholder' => 1,
 					'driver_person_id' => LapDriver::forNewRow($this->s, $plan['id'], $blank)] + ($pace ? ['telemetry_flag' => 1] : []), false);
 			}
-			$this->s->insert('strategy_laps', $values + ['id' => Uuid::v7(), 'plan_id' => $plan['id'], 'seq' => $seq, 'flag' => $flag,
+			$this->s->insert('strategy_laps', $values + ['id' => $rowId, 'plan_id' => $plan['id'], 'seq' => $seq, 'flag' => $flag,
 				'driver_person_id' => LapDriver::forNewRow($this->s, $plan['id'], $seq)], false);
 		}
-		$this->keepRefuel($fuel, $lap, $here, $pace);
+		$this->keepRefuel($fuel, $lap, $plan, $here, $pace, $rowId);
 		$fuel['undo'] === null || FuelCommands::undoStop($this->s, $plan['id'], $seq, $fuel['undo']);
 		self::reconcile($this->s, $plan['id']);
 		$this->s->execute('UPDATE strategy_plans SET revision = revision + 1 WHERE id = :id AND team_id = :team_id', ['id' => $plan['id']]);
@@ -1126,7 +1214,8 @@ final class Telemetry {
 		if (!self::placeableRefuel($fuel, $lap, $pace)) {
 			return true;
 		}
-		$fuel['at_ms'] = $this->bridgeStopStart($lap['asset_id'], $fuel['at_ms']);
+		$bridge = $this->bridgeStop($lap['asset_id'], $fuel['at_ms']);
+		$fuel['at_ms'] = $bridge === null ? $fuel['at_ms'] : self::dtToMs((string) $bridge['start_at']);
 		$lapEnd = self::dtToMs($lap['end_at']);
 		$crossings = [];
 		$filled = null;
@@ -1145,10 +1234,10 @@ final class Telemetry {
 		return self::stopRowIndex($crossings, $fuel['at_ms']) === $filled;
 	}
 
-	/** After the row is written: a placeable refuel is kept as a stop, to be put on its lap by applyPitStops() unless it went on this row. */
-	private function keepRefuel(array $fuel, array $lap, bool $here, bool $pace): void {
+	/** After the row is written: a placeable refuel is kept as a stop, to be put on its lap by applyPitStops() unless it went on this row ($rowId). */
+	private function keepRefuel(array $fuel, array $lap, array $plan, bool $here, bool $pace, string $rowId): void {
 		if (self::placeableRefuel($fuel, $lap, $pace)) {
-			$this->recordRefuel($lap, $fuel, $here);
+			$this->recordRefuel($lap, $fuel, $plan, $here ? $rowId : null);
 		}
 	}
 

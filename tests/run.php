@@ -2240,5 +2240,59 @@ $tA->ingest(['event_device_id' => 'ed-stop', 'items' => [$sSample($S0 + 1220000,
 check($sTicked() === [4, 6, 8, 11, 13] && $sRows()[12] === [13, 1, 0], 'stop lap: a lap the crew ticked is not ticked again and stays the crew\'s');
 check((int) $a->value('SELECT COUNT(*) FROM telemetry_pit_stops WHERE team_id = :team_id AND asset_id = :c AND applied_at IS NULL', ['c' => $sCar]) === 0, 'stop lap: nothing left waiting');
 
+// The stop's time within its lap goes on the row it lands on (for the burn split), and each stop record names that row.
+$sStamp = fn (int $seq) => $a->one('SELECT id, stop_offset_ms, stop_ms FROM strategy_laps WHERE team_id = :team_id AND plan_id = :p AND seq = :s', ['p' => $sPlan, 's' => $seq]);
+$sRecs = fn (string $rowId) => $a->all('SELECT source, refuel_count, used_after_l FROM telemetry_pit_stops WHERE team_id = :team_id AND asset_id = :c AND strategy_lap_id = :r ORDER BY start_at', ['c' => $sCar, 'r' => $rowId]);
+$r4 = $sStamp(4);
+check([(int) $r4['stop_offset_ms'], (int) $r4['stop_ms']] === [5000, 35000], 'stop time: the long lap gets the bridge stop\'s time, 5 s after the line and 35 s stopped');
+$recs4 = $sRecs($r4['id']);
+check(count($recs4) === 1 && $recs4[0]['source'] === 'bridge' && (int) $recs4[0]['refuel_count'] === 1, 'stop time: the refuel kept first becomes the bridge stop\'s record, which names the row it went on');
+$r6 = $sStamp(6);
+check([(int) $r6['stop_offset_ms'], (int) $r6['stop_ms']] === [60000, 30000], 'stop time: box before the line, 60 s into the lap');
+$r13 = $sStamp(13);
+check([(int) $r13['stop_offset_ms'], (int) $r13['stop_ms']] === [15000, 35000], 'stop time: kept on a lap the crew ticked too');
+$recs13 = $sRecs($r13['id']);
+check(count($recs13) === 1 && $recs13[0]['source'] === 'bridge' && (int) $recs13[0]['refuel_count'] === 3 && (float) $recs13[0]['used_after_l'] === 0.4,
+	'stop time: a refuel inside the bridge\'s stop keeps its count and fuel after on that one record');
+check($sStamp(5)['stop_offset_ms'] === null, 'stop time: none on a lap with no stop');
+
+// Undo last refuel: a refuel still waiting for its lap is cancelled.
+$sStatsU = fn (float $refuels, float $undone) => $sStats($refuels) + ['calc_fuel_undone' => $counter($undone)];
+$sLapU = fn (int $n, int $endMs, float $refuels, float $undone) => ['stats' => $sStatsU($refuels, $undone)] + $sLap($n, $endMs, $refuels);
+$tA->ingest(['event_device_id' => 'ed-stop', 'items' => [$sSample($S0 + 1410000, 3), $sSample($S0 + 1420000, 4), $sLapU(4, $S0 + 1530000, 4, 0)]]);
+check((int) $a->value('SELECT COUNT(*) FROM telemetry_pit_stops WHERE team_id = :team_id AND asset_id = :c AND applied_at IS NULL', ['c' => $sCar]) === 1, 'undo: (setup) a refuel waiting for lap 15');
+$tA->ingest(['event_device_id' => 'ed-stop', 'items' => [$sLapU(5, $S0 + 1630000, 4, 1)]]);
+$sOfficial(15, 16);
+check($sTicked() === [4, 6, 8, 11, 13], 'undo: a waiting refuel that was undone never ticks its lap');
+check((int) $a->value('SELECT COUNT(*) FROM telemetry_pit_stops WHERE team_id = :team_id AND asset_id = :c AND applied_at IS NULL', ['c' => $sCar]) === 0, 'undo: the undone refuel no longer waits');
+// A refuel put on an official-only row (not the row its telemetry lap filled) is found through its record and unticked.
+$sOfficial(17, 18);
+$tA->ingest(['event_device_id' => 'ed-stop', 'items' => [$sSample($S0 + 1710000, 4), $sSample($S0 + 1720000, 5), $sLapU(6, $S0 + 1830000, 5, 1)]]);
+check($sTicked() === [4, 6, 8, 11, 13, 18], 'undo: (setup) the refuel ticked lap 18');
+$tA->ingest(['event_device_id' => 'ed-stop', 'items' => [$sLapU(7, $S0 + 1930000, 5, 2)]]);
+check($sTicked() === [4, 6, 8, 11, 13], 'undo: the stop is found through its record and unticked');
+
+// A stop behind a row with no crossing time waits, and after a while the sheet says so on that row.
+$a->insert('strategy_laps', ['plan_id' => $sPlan, 'seq' => 19, 'flag' => 'G']);
+$a->insert('strategy_laps', ['plan_id' => $sPlan, 'seq' => 20, 'flag' => 'G', 'entered_ms' => $S0 + 2_100_000]);
+$wStop = fn (int $start, string $created) => $a->insert('telemetry_pit_stops', ['session_id' => $a->value('SELECT id FROM telemetry_sessions WHERE team_id = :team_id AND asset_id = :c LIMIT 1', ['c' => $sCar]), 'asset_id' => $sCar, 'source' => 'bridge',
+	'start_at' => Telemetry::dt($start), 'end_at' => Telemetry::dt($start + 30000), 'created_at' => $created]);
+$wNote = fn () => $a->value('SELECT notes FROM strategy_laps WHERE team_id = :team_id AND plan_id = :p AND seq = 19', ['p' => $sPlan]);
+$wFresh = $wStop($S0 + 2_050_000, gmdate('Y-m-d H:i:s'));
+(new Telemetry($a))->applyPitStops($sCar);
+check($wNote() === null && $sTicked() === [4, 6, 8, 11, 13], 'stop waiting: a new stop behind a row with no crossing waits, no note yet');
+$a->execute('UPDATE telemetry_pit_stops SET created_at = UTC_TIMESTAMP() - INTERVAL 10 MINUTE WHERE id = :id AND team_id = :team_id', ['id' => $wFresh]);
+(new Telemetry($a))->applyPitStops($sCar);
+check(is_string($wNote()) && str_contains($wNote(), 'waits: this lap has no crossing time') && $sTicked() === [4, 6, 8, 11, 13], 'stop waiting: after 5 minutes the row it waits behind says so');
+
+// The clock offset (the car's clock less official timing's) is from the latest matched laps, not from before the race.
+$ocCar = $a->insert('assets', ['kind' => 'car', 'nickname' => 'oc', 'base_km' => 0]);
+$ocLap = fn (int $n, int $at, int $offset) => $a->insert('timing_laps', ['asset_id' => $ocCar, 'session_key' => 'rm:oc', 'car_number' => '1', 'lap_no' => $n, 'lap_ms' => 100000,
+	'crossed_at' => Telemetry::dt($at), 'clock_offset_ms' => $offset], false);
+$ocLap(1, $T - 9_000_000, 0);
+for ($i = 2; $i <= 6; $i++) { $ocLap($i, $T - 4_000_000 + $i * 100000, 12000); }
+check((new Timing($a))->latestClockOffset($ocCar) === 12000, 'clock offset: the median of the latest matched laps');
+check((new Timing($a))->latestClockOffset($sCar) === 0 && (new Timing($a))->latestClockOffset(Uuid::v7()) === 0, 'clock offset: none matched is 0');
+
 echo "{$passed} passed, {$failed} failed\n";
 exit($failed > 0 ? 1 : 0);

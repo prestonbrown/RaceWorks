@@ -134,6 +134,45 @@ test('pit stop refuels from fuel in car, litres added, seconds plugged or a full
 	assert.strictEqual(full.summary.stops, 1);
 });
 
+// The pit lap's burn split at the stop: before it from the old fuel, after the fill from the new.
+const pitLap = (extra) => laps([['G', '1:40'], ['G', '1:40'], ['G', '1:40'], ['G', '3:20', null, Object.assign({ is_pit: 1, full_tank: 1 }, extra)]]);
+
+test('pit lap split: box past the line, nearly the whole long lap is after the fill', () => {
+	const r = S.compute(imsPlan, pitLap({ stop_offset_ms: 5000, stop_ms: 60000 }));
+	const pit = r.rows[3];
+	near(pit.fuelBeforeStop, 79.5 - 3 * 1.95 - 1.95 * 5 / 140, 1e-9, 'before the stop: 5 s of 140 s moving');
+	near(pit.fuelLeft, 79.5 - 1.95 * 135 / 140, 1e-9, 'at the crossing: full less the 135 s driven after the fill');
+	near(r.summary.lapsToReserve, (79.5 - 1.95 * 135 / 140 - 2) / 1.95, 1e-9);
+});
+
+test('pit lap split: box before the line, nearly the whole lap is before the stop', () => {
+	const pit = S.compute(imsPlan, pitLap({ stop_offset_ms: 130000, stop_ms: 60000 })).rows[3];
+	near(pit.fuelBeforeStop, 79.5 - 3 * 1.95 - 1.95 * 130 / 140, 1e-9);
+	near(pit.fuelLeft, 79.5 - 1.95 * 10 / 140, 1e-9, 'about full at the crossing');
+});
+
+test('pit lap split: the measured L/lap counts only the laps driven since the fill', () => {
+	const rows = laps([['G', '1:40'], ['G', '3:20', null, { is_pit: 1, full_tank: 1, stop_offset_ms: 5000, stop_ms: 60000 }],
+		['G', '1:40'], ['G', '1:40'], ['G', '3:20', null, { is_pit: 1, fuel_added_l: 9, stop_offset_ms: 70000, stop_ms: 60000 }]]);
+	const r = S.compute(imsPlan, rows);
+	near(r.rows[4].measuredRate, 9 / (135 / 140 + 2 + 70 / 140), 1e-9, 'after the first fill 135 of 140 s, two laps, then 70 of 140 s to the stop');
+});
+
+test('pit lap split: a typed fuel in car on the pit row is the fuel at the line', () => {
+	const pit = S.compute(imsPlan, pitLap({ full_tank: 0, fuel_in_car_l: 60, stop_offset_ms: 5000, stop_ms: 60000 })).rows[3];
+	assert.strictEqual(pit.fuelLeft, 60);
+});
+
+test('pit lap split: no stop time (a crew tick only) keeps the whole lap before the fill', () => {
+	const pit = S.compute(imsPlan, pitLap({})).rows[3];
+	near(pit.fuelBeforeStop, 79.5 - 4 * 1.95, 1e-9);
+	assert.strictEqual(pit.fuelLeft, 79.5);
+	assert.strictEqual(S.pitSplit(pit), null);
+	assert.deepStrictEqual(S.pitSplit({ is_pit: 1, lap_ms: 200000, stop_offset_ms: 5000, stop_ms: 60000 }), { beforeMs: 5000, stoppedMs: 60000, afterMs: 135000 });
+	assert.strictEqual(S.pitSplit({ is_pit: 1, lap_ms: 200000, stop_offset_ms: 250000 }), null, 'a stop time outside the lap is not used');
+	assert.strictEqual(S.pitSplit({ is_pit: 0, lap_ms: 200000, stop_offset_ms: 5000 }), null, 'only on a pit row');
+});
+
 test('average green lap skips pit laps and out laps', () => {
 	const r = S.compute(imsPlan, laps([
 		['G', '1:35'], ['G', '1:37'],
