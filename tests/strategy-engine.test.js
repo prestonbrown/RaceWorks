@@ -509,6 +509,24 @@ test('recent dash rate: a reading lower than an earlier one is skipped as a base
 	assert.strictEqual(rows[4].dashRecent.fromLabel, '2');
 });
 
+test('recent dash rate: an earlier reading more than 5 laps back is too far', () => {
+	const spec = [['G', '1:36', null, { dash_fuel_used_l: 3 }], ['G', '1:36'], ['G', '1:36'], ['G', '1:36'], ['G', '1:36'], ['G', '1:36'], ['G', '1:36', null, { dash_fuel_used_l: 21 }]];
+	const rows = S.compute(imsPlan, laps(spec)).rows;
+	assert.strictEqual(rows[6].dashRecent, null, '6 laps back');
+});
+
+test('recent dash rate: a pit row\'s after-fill reading is the new stint\'s first reading', () => {
+	const spec = [['G', '2:30', null, { dash_fuel_used_l: 3 }], ['G', '2:30', null, { dash_fuel_used_l: 6 }], ['G', '2:30', null, { dash_fuel_used_l: 9 }],
+		['G', '2:30', null, { is_pit: 1, dash_fuel_used_l: 2.3 }], ['G', '2:30', null, { dash_fuel_used_l: 5.3 }], ['G', '2:30', null, { dash_fuel_used_l: 8.3 }], ['G', '2:30', null, { dash_fuel_used_l: 11.3 }]];
+	const rows = S.compute(bigTank, laps(spec)).rows;
+	assert.ok(!rows[3].dashRecent, 'the pit row itself has no earlier reading');
+	assert.strictEqual(rows[4].dashRecent, null, 'one lap after the pit row');
+	near(rows[5].dashRecent.rate, 3, 1e-9);
+	assert.strictEqual(rows[5].dashRecent.fromLabel, '4', 'the pit row is the baseline, not the old stint\'s lap 3');
+	near(rows[6].dashRecent.rate, 3, 1e-9);
+	assert.strictEqual(rows[6].dashRecent.laps, 3);
+});
+
 test('recent dash rate: readings do not cross a stop', () => {
 	const spec = [['G', '1:36', null, { dash_fuel_used_l: 3 }], ['G', '1:36', null, { dash_fuel_used_l: 6 }], ['G', '1:36', null, { dash_fuel_used_l: 9, is_pit: 1 }], ['G', '1:36', null, { dash_fuel_used_l: 3 }], ['G', '1:36', null, { dash_fuel_used_l: 6 }]];
 	const rows = S.compute(imsPlan, laps(spec)).rows;
