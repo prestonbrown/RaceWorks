@@ -569,7 +569,7 @@
 		var count = function (ms) { return S.fmtMs(ms, false, 0); };
 		var tag = est.caution ? ' (under caution)' : '';
 		var parts = {
-			cls: est.caution ? 'warn' : '', opens: '', closes: '', label: 'Pit by time' + tag,
+			cls: est.caution ? 'warn' : '', closes: '', label: 'Pit by time' + tag,
 			title: 'Expecting ' + fmt(est.lapMs) + ' laps' + (est.caution ? ' under caution' : ' at green pace') + ', pit by lap ' + est.latestLap
 				+ (est.earliestLap !== est.latestLap ? ' (window from lap ' + est.earliestLap + ')' : '')
 				+ (est.caution ? '. Assumes ' + est.cautionLeft + ' more caution lap' + (est.cautionLeft === 1 ? '' : 's') + ', then green' : '')
@@ -583,10 +583,9 @@
 		// The window's two ends come from the same lap clock as the by time.
 		var wc = S.windowClock(est, boot.zone, serverNow());
 		parts.text = '~' + wc.text;
-		parts.closes = 'closes in ' + count(est.latestMs);
+		parts.closes = wc.countdown.kind + ' in ' + count(wc.countdown.ms);
 		parts.title += '. The window runs from ' + (wc.open ? 'now' : wc.from) + ' to ' + wc.to + ' ' + wc.zone + (est.caution ? ' if the caution lasts as assumed' : '');
-		if (est.status === 'wait') { parts.opens = 'opens in ' + count(est.earliestMs); }
-		else { parts.cls = est.caution ? 'warn' : 'good'; }
+		if (est.status !== 'wait') { parts.cls = est.caution ? 'warn' : 'good'; }
 		return parts;
 	}
 	// The Stops panel's clock line changes every second between laps.
@@ -599,8 +598,6 @@
 		div.className = 'stop-time ' + x.cls;
 		div.title = x.title;
 		div.textContent = x.text;
-		var opens = $('ro-stop-opens');
-		if (opens) { opens.textContent = x.opens; }
 		var closes = $('ro-stop-closes');
 		if (closes) { closes.textContent = x.closes; }
 		var note = $('ro-stops-note');
@@ -858,9 +855,7 @@
 			}
 			var closesSp = cell('span', sx ? sx.closes : '', 'stop-closes');
 			closesSp.id = 'ro-stop-closes';
-			var opensSp = cell('span', sx ? sx.opens : '', 'opens');
-			opensSp.id = 'ro-stop-opens';
-			lines.push([closesSp, opensSp, seg([stopsLeft], ' ', ['stops left'])]);
+			lines.push([closesSp, seg([stopsLeft], ' ', ['stops left'])]);
 			subLines(stops, lines);
 		}
 		liveTag(stops);

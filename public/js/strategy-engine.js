@@ -1622,7 +1622,8 @@
 			open: open, caution: !!est.caution,
 			from: from.clock, to: to.clock, zone: to.zone,
 			text: from.clock + '–' + to.clock + ' ' + to.zone + to.text.slice(to.clock.length + 1 + to.zone.length),
-			opensMs: open ? 0 : est.earliestMs, closesMs: est.latestMs
+			opensMs: open ? 0 : est.earliestMs, closesMs: est.latestMs,
+			countdown: open ? { kind: 'closes', ms: est.latestMs } : { kind: 'opens', ms: est.earliestMs }
 		};
 	}
 

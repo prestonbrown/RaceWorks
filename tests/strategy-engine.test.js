@@ -1383,6 +1383,14 @@ test('windowClock: under caution the range uses the caution laps, later than gre
 	assert.strictEqual(c.closesMs, caution.latestMs);
 });
 
+test('windowClock: one countdown, to the opening before the window opens and to the close after', () => {
+	const now = Date.UTC(2026, 11, 5, 20, 0, 0);
+	const wait = S.windowClock(S.stopTime(stopIn({ nowMs: now, lastCrossingMs: now - 20000 })), 'America/Chicago', now);
+	assert.deepStrictEqual(wait.countdown, { kind: 'opens', ms: wait.opensMs });
+	const open = S.windowClock(S.stopTime(stopIn({ nowMs: now, lastCrossingMs: now - 20000, windows: [{ stop: 1, earliest: 20, latest: 24 }] })), 'America/Chicago', now);
+	assert.deepStrictEqual(open.countdown, { kind: 'closes', ms: open.closesMs });
+});
+
 test('windowClock: nothing for a finish, a stop now or no estimate', () => {
 	assert.strictEqual(S.windowClock(null, 'America/Chicago', 0), null);
 	assert.strictEqual(S.windowClock({ status: 'finish' }, 'America/Chicago', 0), null);
